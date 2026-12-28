@@ -74,8 +74,45 @@ LOG_BACKUP_COUNT = 5              # keep log.txt plus log.txt.1 ... log.txt.5
 # The panel's native resolution. Frames are scaled and letterboxed to exactly
 # this size by ffmpeg (recommendation 26). Anything else is a bug -- see the
 # size guard in display_on_e_ink() for why that matters more than it looks.
-PANEL_W = 800
-PANEL_H = 480
+#
+# ---- DISPLAY SELECTION (the toggle) ----------------------------------------
+# Which e-paper panel is attached. Change DISPLAY_DEFAULT here, or override it
+# without editing code with the VSMP_DISPLAY environment variable or
+# `vsmp.py play --display NAME`. The web server reads VSMP_DISPLAY too, so set
+# it in both env files and the converted uploads match the panel.
+#
+# Each entry names the driver module under epd/ and the native resolution. The
+# driver module is imported lazily (see the note above), only for the panel
+# actually selected, so the other driver never loads and never touches GPIO.
+DISPLAYS = {
+    '7in5':   {'module': 'epd7in5_V2_old', 'width': 800, 'height': 480,
+               'label': '7.5" 800x480'},
+    '13in3k': {'module': 'epd13in3k',      'width': 960, 'height': 680,
+               'label': '13.3" (K) 960x680'},
+}
+DISPLAY_DEFAULT = '7in5'
+DISPLAY = os.environ.get('VSMP_DISPLAY') or DISPLAY_DEFAULT
+if DISPLAY not in DISPLAYS:
+    raise SystemExit("Unknown display {!r} (VSMP_DISPLAY). Choose one of: {}".format(
+        DISPLAY, ', '.join(sorted(DISPLAYS))))
+PANEL_W = DISPLAYS[DISPLAY]['width']
+PANEL_H = DISPLAYS[DISPLAY]['height']
+def select_display(name):
+    """Switch the active panel. Call once at start-up, before any frame is made.
+    Rebinds DISPLAY, PANEL_W and PANEL_H, which every geometry helper reads at
+    call time.
+    """
+    global DISPLAY, PANEL_W, PANEL_H
+    if name not in DISPLAYS:
+        raise ValueError("Unknown display {!r}. Choose one of: {}".format(
+            name, ', '.join(sorted(DISPLAYS))))
+    DISPLAY = name
+    PANEL_W = DISPLAYS[name]['width']
+    PANEL_H = DISPLAYS[name]['height']
+def load_driver():
+    """Import and return the driver module for the selected panel (lazy)."""
+    import importlib
+    return importlib.import_module('epd.' + DISPLAYS[DISPLAY]['module'])
 
 # Letterbox bar colour. The scaled frame rarely matches the panel's 1.667
 # aspect exactly, so panel_geometry() pads it out to 800x480 with bars on the
@@ -1300,8 +1337,7 @@ def release_display():
         # status path. This only runs on an abnormal exit from cmd_play, by
         # which point the import has already succeeded, so the cost here is just
         # a dictionary lookup of the cached module.
-        from epd import epd7in5_V2_old
-        epd7in5_V2_old.epdconfig.module_exit()
+        load_driver().epdconfig.module_exit()
         logging.info("Display released (SPI closed, panel powered down)")
     except Exception:
         logging.exception("Could not release the display cleanly, continuing to exit")
@@ -1709,8 +1745,9 @@ def cmd_play(args):
     # loads the driver -- importing epd/epdconfig.py claims the GPIO pins as a
     # side effect, which makes status fail with 'GPIO busy' whenever the player
     # is already running. See the note by the imports at the top of the file.
-    from epd import epd7in5_V2_old
-
+    driver = load_driver()
+    logging.info("Display: %s (%s, %dx%d)", DISPLAY,
+                 DISPLAYS[DISPLAY]['label'], PANEL_W, PANEL_H)
     configure_watchdog()
 
     info = probe_video(movie, count_frames=args.count_frames,
@@ -1727,7 +1764,7 @@ def cmd_play(args):
                      movie_name, state['total_frames'])
         return 0
 
-    epd = epd7in5_V2_old.EPD()
+    epd = driver.EPD()
     logging.info("init and Clear")
     epd.init()
     epd.Clear()
@@ -1751,6 +1788,10 @@ def parse_args(argv):
                            "per tick, ahead of the movie frame. Must be the same "
                            "directory the web server writes to "
                            "(default: %(default)s, or the VSMP_QUEUE env var)")
+    play.add_argument("--display", choices=sorted(DISPLAYS), default=None,
+                      help="which e-paper panel is attached (default: the "
+                           "VSMP_DISPLAY env var, else {}). Must match what the "
+                           "web server uses".format(DISPLAY_DEFAULT))
     play.add_argument("--restart", action='store_true',
                       help="ignore any saved position and start from frame 0")
     play.add_argument("--contrast", type=float, default=1.0,
@@ -1821,6 +1862,8 @@ def main(argv):
     # side effects. A restart is the single most useful thing to find in the
     # log, so mark it explicitly now that previous runs are no longer
     # overwritten (configure_logging appends rather than truncates).
+    if getattr(args, 'display', None):
+        select_display(args.display)
     configure_logging()
     logging.info('=== vsmp starting ===')
 
