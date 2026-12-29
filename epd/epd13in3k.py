@@ -169,6 +169,11 @@ class EPD:
         self.send_data(LUT[109])
         
     def init(self):
+        # vsmp: reopen SPI and power on every init, like epd7in5_V2_old does.
+        # sleep() calls module_exit(), which closes SPI; without this the
+        # second refresh fails with OSError: [Errno 9] Bad file descriptor.
+        if (epdconfig.module_init() != 0):
+            return -1
         
         # EPD hardware init start
         self.reset()
